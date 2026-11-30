@@ -3,7 +3,7 @@
 A moving 3D scene built as a **flipbook**: one Gaussian splat per video frame, played back in order in the browser.
 150 frames (10 seconds at 15 fps) of the *flame_steak* scene from the Neural 3D Video dataset, captured by 21 synchronized cameras.
 
-**Live demo:** https://YOUR-USERNAME.github.io/YOUR-REPO/player/
+**Live demo:** https://afs-hack.github.io/4dgs-demo/player/
 
 ## How it was made
 
