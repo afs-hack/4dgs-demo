@@ -1,0 +1,20 @@
+# Big or re-creatable data stays out of the repo.
+# Everything inside flame_steak/ is ignored except the COLMAP solve.
+flame_steak/*
+!flame_steak/colmap/
+flame_steak/colmap/*
+!flame_steak/colmap/sparse/
+
+# Temporary npm installs used to copy the PlayCanvas files
+pc_tmp/
+pc_tmp2/
+node_modules/
+
+# Python and editor clutter
+__pycache__/
+*.pyc
+.vscode/
+
+# Stray splat files (the player uses .sog)
+*.ply
+*.zip

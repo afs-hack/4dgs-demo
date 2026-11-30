@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>flame_steak - flipbook 4DGS</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font-family: system-ui, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #ui {
+    position: fixed; left: 16px; right: 16px; bottom: 16px;
+    display: flex; gap: 12px; align-items: center;
+    padding: 10px 14px; border-radius: 10px;
+    background: rgba(0, 0, 0, 0.55); color: #eee; font-size: 14px;
+  }
+  #ui button {
+    min-width: 72px; padding: 6px 12px; border: 1px solid #666; border-radius: 6px;
+    background: #222; color: #eee; font-size: 14px; cursor: pointer;
+  }
+  #ui button:disabled { opacity: 0.4; cursor: default; }
+  #scrub { flex: 1; }
+  #label { min-width: 90px; text-align: right; font-variant-numeric: tabular-nums; }
+  #help { position: fixed; top: 12px; left: 16px; color: #aaa; font-size: 12px; }
+  #loading {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #ddd; font-size: 18px; pointer-events: none;
+  }
+</style>
+<script type="importmap">
+  { "imports": { "playcanvas": "./lib/playcanvas.mjs" } }
+</script>
+</head>
+<body>
+<canvas id="app"></canvas>
+<div id="loading">Loading frames…</div>
+<div id="help">Drag: orbit · Right-drag: pan · Scroll: zoom · WASD/arrows: move · Q/E: down/up · Shift: faster · Space: play/pause · , / . : step back/forward · H: hide/show controls · C: log camera position</div>
+<div id="ui">
+  <button id="play" disabled>Pause</button>
+  <input id="scrub" type="range" min="0" max="149" step="1" value="0" disabled>
+  <span id="label">0 / 149</span>
+</div>
+
+<script type="module">
+import * as pc from 'playcanvas';
+import { CameraControls } from './lib/camera-controls.mjs';
+
+// ---- Settings -------------------------------------------------------------
+const CONFIG = {
+  folder: 'frames',                       // frame_0000.sog, frame_0001.sog, ...
+  frameCount: 150,
+  fps: 15,                                // every 2nd frame of a 30 fps video
+  startAfter: 20,                         // start playing once this many frames are loaded
+  rotation: [-150, 0, 180],               // the orientation that looked right in SuperSplat
+  cameraPosition: [-0.79, 0.18, 6.38],    // starting viewpoint (press C to log a better one)
+  focusPoint: [0, 0, 0],                  // the trainer centres the scene near the origin
+};
+
+// ---- App ------------------------------------------------------------------
+const canvas = document.getElementById('app');
+const app = new pc.Application(canvas, {});
+app.setCanvasFillMode(pc.FILLMODE_FILL_WINDOW);
+app.setCanvasResolution(pc.RESOLUTION_AUTO);
+window.addEventListener('resize', () => app.resizeCanvas());
+app.start();
+
+// ---- Frames ---------------------------------------------------------------
+// One parent holds the orientation; each frame is a child entity with its own splat.
+// Playing = enabling one child and disabling the previous one. Disabling only removes
+// a splat from the scene (nothing is destroyed), so every frame stays ready on the GPU.
+const sceneRoot = new pc.Entity('flipbook');
+sceneRoot.setLocalEulerAngles(...CONFIG.rotation);
+app.root.addChild(sceneRoot);
+
+const frames = new Array(CONFIG.frameCount).fill(null);
+let loadedCount = 0;
+let failedCount = 0;
+const loadingEl = document.getElementById('loading');
+
+function updateLoadingText() {
+  loadingEl.textContent = failedCount
+    ? `Loaded ${loadedCount} / ${CONFIG.frameCount} frames (${failedCount} failed - see console)`
+    : `Loading frames… ${loadedCount} / ${CONFIG.frameCount}`;
+  // Once playback has started, move the counter out of the way to the top-right corner.
+  if (loadedCount >= CONFIG.startAfter) {
+    Object.assign(loadingEl.style, { inset: 'auto', top: '12px', right: '16px', fontSize: '12px' });
+  }
+}
+
+for (let i = 0; i < CONFIG.frameCount; i++) {
+  const url = `${CONFIG.folder}/frame_${String(i).padStart(4, '0')}.sog`;
+  const asset = new pc.Asset(`frame_${i}`, 'gsplat', { url });
+  asset.on('error', (err) => { failedCount++; console.error(url, err); updateLoadingText(); });
+  asset.ready(() => {
+    const entity = new pc.Entity(`frame_${i}`);
+    entity.enabled = (i === 0);                     // only frame 0 visible at first
+    entity.addComponent('gsplat', { asset, unified: true });
+    sceneRoot.addChild(entity);
+    frames[i] = entity;
+    loadedCount++;
+    updateLoadingText();
+    if (loadedCount === Math.min(CONFIG.startAfter, CONFIG.frameCount)) onReadyToPlay();
+    if (loadedCount === CONFIG.frameCount) loadingEl.style.display = 'none';
+  });
+  app.assets.add(asset);
+  app.assets.load(asset);
+}
+
+// ---- Camera with orbit / pan / zoom ----------------------------------------
+const camera = new pc.Entity('camera');
+camera.addComponent('camera', { clearColor: new pc.Color(0.07, 0.07, 0.07), fov: 60 });
+camera.addComponent('script');
+camera.setPosition(...CONFIG.cameraPosition);
+app.root.addChild(camera);
+const controls = camera.script.create(CameraControls);
+controls.reset(new pc.Vec3(...CONFIG.focusPoint), new pc.Vec3(...CONFIG.cameraPosition));
+
+// ---- Playback -------------------------------------------------------------
+const playButton = document.getElementById('play');
+const scrub = document.getElementById('scrub');
+const label = document.getElementById('label');
+scrub.max = CONFIG.frameCount - 1;
+
+let current = 0;
+let playing = false;
+let clock = 0;
+
+function showFrame(n) {
+  n = ((n % CONFIG.frameCount) + CONFIG.frameCount) % CONFIG.frameCount;   // wrap around
+  if (n === current || !frames[n]) return;
+  frames[n].enabled = true;                           // show the new frame first...
+  if (frames[current]) frames[current].enabled = false;   // ...then hide the old one
+  current = n;
+  scrub.value = n;
+  label.textContent = `${n} / ${CONFIG.frameCount - 1}`;
+}
+
+function setPlaying(on) {
+  playing = on;
+  clock = 0;
+  playButton.textContent = on ? 'Pause' : 'Play';
+}
+
+function onReadyToPlay() {
+  playButton.disabled = false;
+  scrub.disabled = false;
+  setPlaying(true);
+}
+
+app.on('update', (dt) => {
+  if (!playing) return;
+  clock += dt;
+  const step = 1 / CONFIG.fps;
+  if (clock >= step) {
+    clock -= step;
+    if (clock > step) clock = 0;                      // don't try to catch up after a stall
+    const next = (current + 1) % CONFIG.frameCount;
+    if (frames[next]) showFrame(next);                // not loaded yet? hold this frame and wait
+  }
+});
+
+playButton.addEventListener('click', () => setPlaying(!playing));
+scrub.addEventListener('input', () => { setPlaying(false); showFrame(Number(scrub.value)); });
+window.addEventListener('keydown', (e) => {
+  if (scrub.disabled) return;
+  if (e.code === 'Space') { e.preventDefault(); setPlaying(!playing); }
+  // Arrow keys belong to the camera controls (they move the camera), so stepping uses , and .
+  if (e.code === 'Period') { setPlaying(false); showFrame(current + 1); }
+  if (e.code === 'Comma') { setPlaying(false); showFrame(current - 1); }
+  if (e.code === 'KeyH') {                            // hide/show the overlays for a clean view
+    for (const id of ['ui', 'help']) {
+      const el = document.getElementById(id);
+      el.style.display = el.style.display === 'none' ? '' : 'none';
+    }
+  }
+  if (e.code === 'KeyC') {
+    const p = camera.getPosition();
+    const f = controls.focusPoint;
+    const fmt = (v) => `[${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)}]`;
+    console.log(`cameraPosition: ${fmt(p)},\nfocusPoint: ${fmt(f)},`);
+  }
+});
+</script>
+</body>
+</html>
