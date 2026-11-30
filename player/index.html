@@ -37,7 +37,8 @@
 <div id="ui">
   <button id="play" disabled>Pause</button>
   <input id="scrub" type="range" min="0" max="149" step="1" value="0" disabled>
-  <span id="label">0 / 149</span>
+  <span id="label"></span>
+  <button id="switch"></button>
 </div>
 
 <script type="module">
@@ -45,15 +46,46 @@ import * as pc from 'playcanvas';
 import { CameraControls } from './lib/camera-controls.mjs';
 
 // ---- Settings -------------------------------------------------------------
-const CONFIG = {
-  folder: 'frames',                       // frame_0000.sog, frame_0001.sog, ...
-  frameCount: 150,
-  fps: 15,                                // every 2nd frame of a 30 fps video
+// Settings shared by both sets.
+const SHARED = {
   startAfter: 20,                         // start playing once this many frames are loaded
   rotation: [-150, 0, 180],               // the orientation that looked right in SuperSplat
   cameraPosition: [-0.79, 0.18, 6.38],    // starting viewpoint (press C to log a better one)
   focusPoint: [0, 0, 0],                  // the trainer centres the scene near the origin
 };
+
+// The two things this page can play. Pick one with the address: ?set=timelapse
+const SETS = {
+  flipbook: {                             // the moving scene: one splat per video frame
+    folder: 'frames',                     // frame_0000.sog, frame_0001.sog, ...
+    frameCount: 150,
+    fps: 15,                              // every 2nd frame of a 30 fps video
+    holdLast: 0,                          // seconds to pause on the last frame before looping
+    labelFor: (n) => `frame ${n} / 149`,
+    switchText: 'Show training',
+    switchTo: 'timelapse',
+  },
+  timelapse: {                            // one frame's training, snapshot by snapshot
+    folder: 'timelapse',
+    manifest: 'timelapse/steps.json',     // training step of each snapshot, written by make_timelapse.py
+    fps: 10,
+    holdLast: 2,
+    labelFor: (n) => `training step ${steps[n] ?? '?'}`,
+    switchText: 'Show flipbook',
+    switchTo: 'flipbook',
+  },
+};
+
+const setName = new URLSearchParams(location.search).get('set') in SETS
+  ? new URLSearchParams(location.search).get('set') : 'flipbook';
+const CONFIG = { ...SHARED, ...SETS[setName] };
+
+// The timelapse gets its frame count and step labels from steps.json.
+let steps = [];
+if (CONFIG.manifest) {
+  steps = await (await fetch(CONFIG.manifest)).json();
+  CONFIG.frameCount = steps.length;
+}
 
 // ---- App ------------------------------------------------------------------
 const canvas = document.getElementById('app');
@@ -175,7 +207,13 @@ function showFrame(n) {
   if (n !== current && frames[current]) frames[current].enabled = false;   // ...then hide the old
   current = n;
   scrub.value = n;
-  label.textContent = `${n} / ${CONFIG.frameCount - 1}`;
+  label.textContent = CONFIG.labelFor(n);
+}
+
+// The highest-numbered frame that isn't known to have failed (where the hold happens).
+function lastPlayable() {
+  for (let n = CONFIG.frameCount - 1; n >= 0; n--) if (!failed.has(n)) return n;
+  return -1;
 }
 
 // The lowest-numbered frame that isn't known to have failed.
@@ -210,7 +248,8 @@ function onReadyToPlay() {
 app.on('update', (dt) => {
   if (!playing) return;
   clock += dt;
-  const step = 1 / CONFIG.fps;
+  // Normally one frame per 1/fps seconds; on the last frame, linger for holdLast seconds first.
+  const step = (current === lastPlayable() && CONFIG.holdLast > 0) ? CONFIG.holdLast : 1 / CONFIG.fps;
   if (clock >= step) {
     clock -= step;
     if (clock > step) clock = 0;                      // don't try to catch up after a stall
@@ -219,8 +258,18 @@ app.on('update', (dt) => {
   }
 });
 
-playButton.addEventListener('click', () => setPlaying(!playing));
+playButton.addEventListener('click', () => { setPlaying(!playing); playButton.blur(); });  // blur: so Space doesn't also 'click' it
+
+// Switching sets reloads the page with the other ?set=, so only one set is in memory at a time.
+const switchButton = document.getElementById('switch');
+switchButton.textContent = CONFIG.switchText;
+switchButton.addEventListener('click', () => {
+  location.search = CONFIG.switchTo === 'flipbook' ? '' : `?set=${CONFIG.switchTo}`;
+});
+label.textContent = CONFIG.labelFor(0);
+document.title = setName === 'timelapse' ? 'flame_steak - training timelapse' : 'flame_steak - flipbook 4DGS';
 scrub.addEventListener('input', () => { setPlaying(false); showFrame(Number(scrub.value)); });
+scrub.addEventListener('change', () => scrub.blur());   // release focus so arrow keys go back to the camera
 window.addEventListener('keydown', (e) => {
   if (scrub.disabled) return;
   if (e.code === 'Space') { e.preventDefault(); setPlaying(!playing); }

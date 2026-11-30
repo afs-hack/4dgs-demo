@@ -3,7 +3,8 @@
 A moving 3D scene built as a **flipbook**: one Gaussian splat per video frame, played back in order in the browser.
 150 frames (10 seconds at 15 fps) of the *flame_steak* scene from the Neural 3D Video dataset, captured by 21 synchronized cameras.
 
-**Live demo:** https://afs-hack.github.io/4dgs-demo/player/
+**Live demo:** https://YOUR-USERNAME.github.io/YOUR-REPO/player/
+**Training timelapse** (frame 0 going from the initial points to the finished splat, 100 snapshots): https://YOUR-USERNAME.github.io/YOUR-REPO/player/?set=timelapse
 
 ## How it was made
 
@@ -47,6 +48,7 @@ python calibrate.py flame_steak/frames/0000        # optional: a solve is alread
 conda activate gsplat
 python train_flipbook.py flame_steak --trainer path/to/gsplat-repo/examples/simple_trainer.py
 python convert_flipbook.py flame_steak
+python make_timelapse.py flame_steak --trainer path/to/gsplat-repo/examples/simple_trainer.py   # optional
 ```
 
 Then copy the PlayCanvas 2.24.3 files into `player/lib/` (from `npm install playcanvas@2.24.3`: `build/playcanvas.mjs` and `scripts/esm/camera-controls.mjs`).
