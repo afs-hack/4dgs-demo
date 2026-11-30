@@ -71,36 +71,78 @@ const sceneRoot = new pc.Entity('flipbook');
 sceneRoot.setLocalEulerAngles(...CONFIG.rotation);
 app.root.addChild(sceneRoot);
 
-const frames = new Array(CONFIG.frameCount).fill(null);
+const frames = new Array(CONFIG.frameCount).fill(null);   // entity per frame, once loaded
+const failed = new Set();                                   // frames that failed every retry
 let loadedCount = 0;
-let failedCount = 0;
+let started = false;
 const loadingEl = document.getElementById('loading');
 
+const MAX_PARALLEL = 6;   // frames downloading at once: gentle on the server, keeps them in order
+const MAX_TRIES = 4;      // attempts per frame before giving up on it
+
 function updateLoadingText() {
-  loadingEl.textContent = failedCount
-    ? `Loaded ${loadedCount} / ${CONFIG.frameCount} frames (${failedCount} failed - see console)`
+  const done = loadedCount + failed.size;
+  loadingEl.textContent = failed.size
+    ? `Loaded ${loadedCount} / ${CONFIG.frameCount} frames (${failed.size} skipped - see console)`
     : `Loading frames… ${loadedCount} / ${CONFIG.frameCount}`;
   // Once playback has started, move the counter out of the way to the top-right corner.
-  if (loadedCount >= CONFIG.startAfter) {
+  if (started) {
     Object.assign(loadingEl.style, { inset: 'auto', top: '12px', right: '16px', fontSize: '12px' });
   }
+  if (done === CONFIG.frameCount && failed.size === 0) loadingEl.style.display = 'none';
 }
 
-for (let i = 0; i < CONFIG.frameCount; i++) {
+function checkStart() {
+  const done = loadedCount + failed.size;
+  if (!started && loadedCount > 0 &&
+      (loadedCount >= CONFIG.startAfter || done === CONFIG.frameCount)) {
+    started = true;
+    onReadyToPlay();
+  }
+  updateLoadingText();
+}
+
+const queue = [...Array(CONFIG.frameCount).keys()];       // frame numbers still to fetch
+let active = 0;
+
+function pump() {
+  while (active < MAX_PARALLEL && queue.length > 0) loadFrame(queue.shift(), 1);
+}
+
+function loadFrame(i, attempt) {
+  active++;
   const url = `${CONFIG.folder}/frame_${String(i).padStart(4, '0')}.sog`;
-  const asset = new pc.Asset(`frame_${i}`, 'gsplat', { url });
-  asset.on('error', (err) => { failedCount++; console.error(url, err); updateLoadingText(); });
+  const asset = new pc.Asset(`frame_${i}_try${attempt}`, 'gsplat', { url });
+
+  asset.once('error', (err) => {
+    app.assets.remove(asset);
+    active--;
+    if (attempt < MAX_TRIES) {
+      console.warn(`${url}: attempt ${attempt} failed, retrying`, err);
+      setTimeout(() => loadFrame(i, attempt + 1), 1000 * attempt);   // wait 1s, 2s, 3s
+    } else {
+      console.error(`${url}: failed ${MAX_TRIES} times, skipping this frame`, err);
+      failed.add(i);
+      checkStart();
+    }
+    pump();
+  });
+
   asset.ready(() => {
+    active--;
     const entity = new pc.Entity(`frame_${i}`);
-    entity.enabled = (i === 0);                     // only frame 0 visible at first
+    entity.enabled = false;
     entity.addComponent('gsplat', { asset, unified: true });
     sceneRoot.addChild(entity);
     frames[i] = entity;
+    if (!frames[current] && i === firstPlayable()) {        // nothing on screen yet: show this one
+      showFrame(i);
+    }
     loadedCount++;
-    updateLoadingText();
-    if (loadedCount === Math.min(CONFIG.startAfter, CONFIG.frameCount)) onReadyToPlay();
-    if (loadedCount === CONFIG.frameCount) loadingEl.style.display = 'none';
+    checkStart();
+    pump();
   });
+
   app.assets.add(asset);
   app.assets.load(asset);
 }
@@ -124,14 +166,33 @@ let current = 0;
 let playing = false;
 let clock = 0;
 
+const wrap = (n) => ((n % CONFIG.frameCount) + CONFIG.frameCount) % CONFIG.frameCount;
+
 function showFrame(n) {
-  n = ((n % CONFIG.frameCount) + CONFIG.frameCount) % CONFIG.frameCount;   // wrap around
-  if (n === current || !frames[n]) return;
+  n = wrap(n);
+  if (!frames[n] || (n === current && frames[n].enabled)) return;
   frames[n].enabled = true;                           // show the new frame first...
-  if (frames[current]) frames[current].enabled = false;   // ...then hide the old one
+  if (n !== current && frames[current]) frames[current].enabled = false;   // ...then hide the old
   current = n;
   scrub.value = n;
   label.textContent = `${n} / ${CONFIG.frameCount - 1}`;
+}
+
+// The lowest-numbered frame that isn't known to have failed.
+function firstPlayable() {
+  for (let n = 0; n < CONFIG.frameCount; n++) if (!failed.has(n)) return n;
+  return -1;
+}
+
+// The next frame in direction dir (+1 or -1) that can be shown, skipping frames that failed.
+// Returns null if the next usable frame is still downloading (playback waits for it).
+function nextFrame(from, dir) {
+  for (let k = 1; k <= CONFIG.frameCount; k++) {
+    const n = wrap(from + dir * k);
+    if (frames[n]) return n;
+    if (!failed.has(n)) return null;
+  }
+  return null;
 }
 
 function setPlaying(on) {
@@ -153,8 +214,8 @@ app.on('update', (dt) => {
   if (clock >= step) {
     clock -= step;
     if (clock > step) clock = 0;                      // don't try to catch up after a stall
-    const next = (current + 1) % CONFIG.frameCount;
-    if (frames[next]) showFrame(next);                // not loaded yet? hold this frame and wait
+    const next = nextFrame(current, +1);
+    if (next !== null) showFrame(next);               // still downloading? hold this frame and wait
   }
 });
 
@@ -164,8 +225,8 @@ window.addEventListener('keydown', (e) => {
   if (scrub.disabled) return;
   if (e.code === 'Space') { e.preventDefault(); setPlaying(!playing); }
   // Arrow keys belong to the camera controls (they move the camera), so stepping uses , and .
-  if (e.code === 'Period') { setPlaying(false); showFrame(current + 1); }
-  if (e.code === 'Comma') { setPlaying(false); showFrame(current - 1); }
+  if (e.code === 'Period') { setPlaying(false); const n = nextFrame(current, +1); if (n !== null) showFrame(n); }
+  if (e.code === 'Comma') { setPlaying(false); const n = nextFrame(current, -1); if (n !== null) showFrame(n); }
   if (e.code === 'KeyH') {                            // hide/show the overlays for a clean view
     for (const id of ['ui', 'help']) {
       const el = document.getElementById(id);
@@ -179,6 +240,9 @@ window.addEventListener('keydown', (e) => {
     console.log(`cameraPosition: ${fmt(p)},\nfocusPoint: ${fmt(f)},`);
   }
 });
+
+// Start downloading (after everything above is defined).
+pump();
 </script>
 </body>
 </html>
